@@ -1,0 +1,118 @@
+const express = require("express");
+const app = express();
+app.use(express.json());
+
+const PORT = process.env.PORT || 3000;
+const LOCK_DURATION_MS = 60 * 1000;
+
+const seats = {};
+const TOTAL_SEATS = 10;
+
+for (let i = 1; i <= TOTAL_SEATS; i++) {
+  seats[i] = { status: "available" };
+}
+
+function serializeSeats() {
+  const out = {};
+  for (const id of Object.keys(seats)) {
+    const s = seats[id];
+    out[id] = {
+      status: s.status,
+      ...(s.status === "locked" ? { lockedBy: s.lockedBy, expiresAt: s.expiresAt } : {}),
+    };
+  }
+  return out;
+}
+
+app.get("/", (req, res) => {
+  res.json(serializeSeats());
+});
+
+app.post("/lock/:id", (req, res) => {
+  const seatId = String(parseInt(req.params.id, 10));
+  const user = req.body?.user || "anonymous";
+
+  if (!seats[seatId]) {
+    return res.status(404).json({ message: `Seat ${seatId} does not exist` });
+  }
+
+  const seat = seats[seatId];
+
+  if (seat.status === "available") {
+    seat.status = "locked";
+    seat.lockedBy = user;
+    seat.expiresAt = Date.now() + LOCK_DURATION_MS;
+    if (seat.timeout) clearTimeout(seat.timeout);
+    seat.timeout = setTimeout(() => {
+      if (seat.status === "locked") {
+        seat.status = "available";
+        delete seat.lockedBy;
+        delete seat.expiresAt;
+        delete seat.timeout;
+      }
+    }, LOCK_DURATION_MS);
+    return res.json({ message: `Seat ${seatId} locked successfully. Confirm within 1 minute.` });
+  }
+
+  if (seat.status === "locked") {
+    return res.status(409).json({ message: `Seat ${seatId} is currently locked by ${seat.lockedBy}.` });
+  }
+
+  if (seat.status === "booked") {
+    return res.status(400).json({ message: `Seat ${seatId} is already booked.` });
+  }
+
+  return res.status(500).json({ message: "Unknown seat state." });
+});
+
+app.post("/confirm/:id", (req, res) => {
+  const seatId = String(parseInt(req.params.id, 10));
+  const user = req.body?.user || "anonymous";
+
+  if (!seats[seatId]) {
+    return res.status(404).json({ message: `Seat ${seatId} does not exist` });
+  }
+
+  const seat = seats[seatId];
+
+  if (seat.status === "available") {
+    return res.status(400).json({ message: "Seat is not locked and cannot be booked" });
+  }
+
+  if (seat.status === "booked") {
+    return res.status(400).json({ message: "Seat is already booked." });
+  }
+
+  if (seat.status === "locked") {
+    seat.status = "booked";
+    seat.bookedBy = seat.lockedBy || user;
+    seat.bookedAt = Date.now();
+    if (seat.timeout) {
+      clearTimeout(seat.timeout);
+      delete seat.timeout;
+    }
+    delete seat.lockedBy;
+    delete seat.expiresAt;
+    return res.json({ message: `Seat ${seatId} booked successfully!` });
+  }
+
+  return res.status(500).json({ message: "Unknown seat state." });
+});
+
+app.post("/release/:id", (req, res) => {
+  const seatId = String(parseInt(req.params.id, 10));
+  if (!seats[seatId]) return res.status(404).json({ message: `Seat ${seatId} not found` });
+
+  const seat = seats[seatId];
+  if (seat.timeout) clearTimeout(seat.timeout);
+  seat.status = "available";
+  delete seat.lockedBy;
+  delete seat.expiresAt;
+  delete seat.timeout;
+
+  return res.json({ message: `Seat ${seatId} released and now available.` });
+});
+
+app.listen(3000, () => {
+  console.log(`Ticket booking server running on http://localhost:3000`);
+});
